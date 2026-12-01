@@ -85,6 +85,17 @@ def clean(text: str | None) -> str:
     return re.sub(r"^\s*sheriff:\s*", "", text or "")
 
 
+PSEUDO_CALL = re.compile(r"^\s*[\w.]+\(.*\)\s*$")
+
+
+def plain_lines(text: str, fallback: str) -> str:
+    """Drop lines that are tool calls written as text (OpenMinion 0.1.24 subagents with tools=[]
+    sometimes answer with `task_update(...)` or `exec.run(...)` lines). Nothing here can execute them."""
+    kept = [ln for ln in clean(text).splitlines() if ln.strip() and not PSEUDO_CALL.match(ln)
+            and not ln.strip().startswith(("task_update", "{", "}"))]
+    return "\n".join(kept[:3]) if kept else fallback
+
+
 def ledger_report(case: Case) -> IncidentReport:
     """The verdict, culprit and proven branch as the tool ledger shows them."""
     bis = case.bisect_result() or {}
@@ -287,7 +298,7 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
             writer = subagent(parent, name="status-writer", tools=[], timeout_seconds=120, instructions=STATUS_INSTRUCTIONS)
             plain = (f"Service {case.incident['service']}: {case.incident['alert']}. "
                      f"Outcome: {report.verdict.replace('_', ' ')}. Next: {report.next_step}")
-            status = clean(run_with_retry(writer, plain).text)
+            status = plain_lines(run_with_retry(writer, plain).text, plain)
     except ProviderError as exc:
         print(f"provider failed: {exc.code}: {exc.message}", file=sys.stderr)
         return 3
