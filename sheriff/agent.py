@@ -32,6 +32,13 @@ PROVIDERS = {
     "echo": ("echo", {}),  # plumbing check only: no model, no tool calls
 }
 
+EVIDENCE_TOOLS = ["incident_overview", "list_changes", "replay_bisect", "show_commit", "read_file"]
+FIX_TOOLS = ["read_file", "propose_fix", "prove_fix", "prepare_revert"]
+NEXT_STEP = {"proven_fix": "Review and merge the proven fix branch, then deploy.",
+             "proven_revert": "Review and merge the proven revert branch, then deploy.",
+             "external_cause": "Do not roll back; check the external dependency and its status page.",
+             "not_proven": "Escalate to the service owner with this report."}
+
 INSTRUCTIONS = """You are Release Sheriff, the on-call engineer for one service.
 An alert fired right after a deploy. Find out whether a commit in that deploy caused it,
 and get a fix that is PROVEN by replay. Work in this order:
@@ -168,6 +175,12 @@ def check_against_ledger(report: IncidentReport, case: Case) -> tuple[IncidentRe
     return report, notes
 
 
+def _add_stats(total: dict, run) -> None:
+    for k, v in dict(getattr(run, "stats", None) or {}).items():
+        if isinstance(v, (int, float)):
+            total[k] = total.get(k, 0) + v
+
+
 def default_evidence(case: Case) -> list[str]:
     out = []
     for e in case.ledger:
@@ -222,16 +235,39 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
     approvals: list[dict] = []
     t0 = time.time()
     session = session_id or f"sheriff:{case.incident['service']}"
-    try:
+    alert = f"ALERT for {case.incident['service']}: {case.incident['alert']}."
+    stats: dict = {}
+
+    def phase(tools: list[str], message: str):
+        """One investigation phase. forced_tools limits the turn to this phase's tools."""
         with Agent(name="release-sheriff", config_path=config_path, instructions=INSTRUCTIONS,
-                   tools=build_tools(case), session_id=session) as agent:
-            run = run_with_retry(agent, f"ALERT for {case.incident['service']}: {case.incident['alert']}. Investigate.",
-                                 approval_callback=approval_policy(approve, approvals), timeout_seconds=900)
-            transcript = clean(run.text)
-            print("\n--- investigator ---\n" + transcript, file=sys.stderr)
-            stats = dict(getattr(run, "stats", None) or {})
-            truth = ledger_report(case)
-            reporter = subagent(agent, name="report-writer", output_type=IncidentReport, tools=[], timeout_seconds=180,
+                   tools=build_tools(case), forced_tools=tools, session_id=session) as agent:
+            run = run_with_retry(agent, message, approval_callback=approval_policy(approve, approvals),
+                                 timeout_seconds=600)
+        _add_stats(stats, run)
+        return clean(run.text)
+
+    try:
+        # Phase 1: evidence, with only the read-only evidence tools exposed.
+        transcript = phase(EVIDENCE_TOOLS, f"{alert} Call incident_overview, list_changes and replay_bisect. If the "
+                                           "bisect finds a first bad commit, call show_commit on it and read_file on the "
+                                           "file it changed. Then summarize the evidence.")
+        if case.bisect_result() is None:
+            print("phase 1 ended without replay_bisect; asking again", file=sys.stderr)
+            transcript = phase(["replay_bisect"], f"{alert} Call replay_bisect now and report its verdict.")
+        bis = case.bisect_result() or {}
+        # Phase 2: fix, only when the bisect blamed a commit, with only the fix tools exposed.
+        if bis.get("verdict") == "first_bad":
+            transcript += "\n\n" + phase(FIX_TOOLS, (
+                f"{alert} The replay bisect blamed commit {bis['first_bad']} ({bis['subject']}). Evidence so far:\n"
+                f"{transcript[:3000]}\n\nWrite a minimal forward fix with propose_fix (exact find/replace in the "
+                "deployed file), then prove_fix the branch it returns. If it is not proven, try one corrected fix; if "
+                f"that fails too, prepare_revert {bis['first_bad']} and prove_fix that branch. Then summarize."))
+        print("\n--- investigator ---\n" + transcript, file=sys.stderr)
+
+        truth = ledger_report(case)
+        with Agent(name="release-sheriff", config_path=config_path, session_id=session, tools=[]) as parent:
+            reporter = subagent(parent, name="report-writer", output_type=IncidentReport, tools=[], timeout_seconds=180,
                                 instructions=REPORT_INSTRUCTIONS)
             try:
                 drafted = run_with_retry(reporter, f"Investigation summary:\n{transcript}\n\nTool results:\n"
@@ -247,13 +283,10 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
             if not report.evidence:
                 report.evidence = default_evidence(case)
             if not report.next_step:
-                report.next_step = {"proven_fix": "Review and merge the proven fix branch, then deploy.",
-                                    "proven_revert": "Review and merge the proven revert branch, then deploy.",
-                                    "external_cause": "Do not roll back; check the external dependency and its status page.",
-                                    "not_proven": "Escalate to the service owner with this report."}[report.verdict]
-            writer = subagent(agent, name="status-writer", tools=[], timeout_seconds=120, instructions=STATUS_INSTRUCTIONS)
-            plain = (f"Service {case.incident['service']}: {case.incident['alert']}. Outcome: {report.verdict.replace('_', ' ')}. "
-                     f"Next: {report.next_step}")
+                report.next_step = NEXT_STEP[report.verdict]
+            writer = subagent(parent, name="status-writer", tools=[], timeout_seconds=120, instructions=STATUS_INSTRUCTIONS)
+            plain = (f"Service {case.incident['service']}: {case.incident['alert']}. "
+                     f"Outcome: {report.verdict.replace('_', ' ')}. Next: {report.next_step}")
             status = clean(run_with_retry(writer, plain).text)
     except ProviderError as exc:
         print(f"provider failed: {exc.code}: {exc.message}", file=sys.stderr)
@@ -265,7 +298,7 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
         with open(out, "w") as f:
             f.write(md)
         with open(os.path.splitext(out)[0] + ".json", "w") as f:
-            json.dump({"report": report.model_dump(), "notes": notes, "approvals": approvals,
+            json.dump({"report": report.model_dump(), "notes": notes, "approvals": approvals, "stats": stats,
                        "ledger": case.ledger, "seconds": round(time.time() - t0, 1)}, f, indent=1, ensure_ascii=False)
     return 0 if report.verdict != "not_proven" else 1
 
