@@ -1,0 +1,65 @@
+name: sheriff
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "gemini | groq | openrouter | cortensor"
+        default: gemini
+      model:
+        description: "model id (empty = provider default)"
+        default: gemini-flash-latest
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest
+      - run: pytest -q
+
+  live:
+    # A real model-backed run of both demo incidents. Needs the GEMINI_API_KEY repository secret.
+    needs: tests
+    runs-on: ubuntu-latest
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      SHERIFF_PROVIDER: ${{ inputs.provider || 'gemini' }}
+      SHERIFF_MODEL: ${{ inputs.model || 'gemini-flash-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Release train (one bad commit among three)
+        if: env.GEMINI_API_KEY != ''
+        run: |
+          mkdir -p reports
+          python demo/build_demo.py work/train
+          python -m sheriff investigate work/train/incident/incident.json --approve local-branches --out reports/train.md 2>&1 | tee reports/train.log || true
+          cat reports/train.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Payment provider outage (no bad commit)
+        if: env.GEMINI_API_KEY != ''
+        run: |
+          mkdir -p reports
+          python demo/build_demo.py work/outage --outage
+          python -m sheriff investigate work/outage/incident/incident.json --approve local-branches --out reports/outage.md 2>&1 | tee reports/outage.log || true
+          cat reports/outage.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: No key
+        if: env.GEMINI_API_KEY == ''
+        run: echo "Add the GEMINI_API_KEY repository secret to run the live demo." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sheriff-reports
+          path: reports/
+          if-no-files-found: ignore
