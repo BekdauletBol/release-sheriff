@@ -1,0 +1,5 @@
+.sheriff/
+work/
+reports/
+__pycache__/
+.pytest_cache/
