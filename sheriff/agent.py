@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from typing import Literal
@@ -59,6 +60,51 @@ class IncidentReport(BaseModel):
     proven_branch: str = ""
     evidence: list[str] = Field(default_factory=list)
     next_step: str = ""
+
+
+REPORT_INSTRUCTIONS = """Return ONLY a JSON object, no prose, no code fence:
+{"verdict": "proven_fix" | "proven_revert" | "external_cause" | "not_proven",
+ "culprit_commit": "", "culprit_subject": "", "culprit_author": "", "proven_branch": "",
+ "evidence": ["3 to 5 short factual bullets with numbers"], "next_step": "one sentence for the on-call human"}
+Use only facts present in the tool results you are given."""
+
+STATUS_INSTRUCTIONS = """Write exactly three short plain-text lines for non-engineers: what happened, what was
+done, what happens next. No jargon, no commit hashes, no JSON, no tool calls."""
+
+
+def clean(text: str | None) -> str:
+    """OpenMinion 0.1.24 prefixes every AgentRunResult.text with "<default agent name>: "
+    (services/brain/post_execution/postprocess_response.py), even for subagents. Strip it."""
+    return re.sub(r"^\s*sheriff:\s*", "", text or "")
+
+
+def ledger_report(case: Case) -> IncidentReport:
+    """The verdict, culprit and proven branch as the tool ledger shows them."""
+    bis = case.bisect_result() or {}
+    proofs = case.proofs()
+    proven = [b for b, p in proofs.items() if p.get("proven")]
+    fixes = [b for b in proven if proofs[b].get("kind") == "fix"]
+    rep = IncidentReport(verdict="not_proven")
+    if bis.get("verdict") == "not_caused_by_commits":
+        rep.verdict = "external_cause"
+    elif fixes or proven:
+        rep.proven_branch = (fixes or proven)[-1]
+        rep.verdict = "proven_fix" if fixes else "proven_revert"
+    if bis.get("verdict") == "first_bad":
+        rep.culprit_commit, rep.culprit_subject, rep.culprit_author = bis["first_bad"], bis["subject"], bis["author"]
+    return rep
+
+
+def run_with_retry(agent, message: str, **kw):
+    """Free-tier providers rate-limit bursts; wait and retry once."""
+    try:
+        return agent.run(message, **kw)
+    except ProviderError as exc:
+        if "RATE" not in str(exc.code).upper():
+            raise
+        print(f"rate limited ({exc.code}); retrying in 40 s", file=sys.stderr)
+        time.sleep(40)
+        return agent.run(message, **kw)
 
 
 def write_config(path: str, provider: str, model: str | None) -> None:
@@ -122,6 +168,21 @@ def check_against_ledger(report: IncidentReport, case: Case) -> tuple[IncidentRe
     return report, notes
 
 
+def default_evidence(case: Case) -> list[str]:
+    out = []
+    for e in case.ledger:
+        r = e["result"]
+        if e["tool"] == "incident_overview" and r.get("error_signatures"):
+            sig = r["error_signatures"][0]
+            out.append(f"{sig['count']}x {sig['signature']} at {sig['innermost_frame']}")
+        if e["tool"] == "replay_bisect":
+            out.append(r.get("detail") or f"bisect: first bad commit {r.get('first_bad')} ({r.get('subject')}), "
+                       f"{r.get('releases_started')} releases started")
+        if e["tool"] == "prove_fix" and "failed_fixed" in r:
+            out.append(f"{e['args']['branch']}: failed fixed {r['failed_fixed']}, healthy unchanged {r['healthy_unchanged']}")
+    return out
+
+
 def to_markdown(report: IncidentReport, case: Case, notes: list[str], approvals: list[dict], status_update: str,
                 stats: dict, seconds: float) -> str:
     icon = {"proven_fix": "✅", "proven_revert": "✅", "external_cause": "🌐", "not_proven": "❌"}[report.verdict]
@@ -164,22 +225,36 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
     try:
         with Agent(name="release-sheriff", config_path=config_path, instructions=INSTRUCTIONS,
                    tools=build_tools(case), session_id=session) as agent:
-            run = agent.run(f"ALERT for {case.incident['service']}: {case.incident['alert']}. Investigate.",
-                            approval_callback=approval_policy(approve, approvals), timeout_seconds=900)
-            print("\n--- investigator ---\n" + (run.text or ""), file=sys.stderr)
-            reporter = subagent(agent, name="report-writer", output_type=IncidentReport, tools=[], timeout_seconds=180,
-                                instructions="Turn the investigation below into the IncidentReport JSON. Use only facts it states.")
-            try:
-                report = reporter.run(f"Investigation:\n{run.text}\n\nTool results (ground truth):\n"
-                                      + json.dumps(case.ledger, ensure_ascii=False)[:12000]).output
-            except AgentOutputValidationError as exc:
-                print(f"report-writer returned invalid JSON: {exc.raw_text[:300]}", file=sys.stderr)
-                report = IncidentReport(verdict="not_proven", next_step="Read the investigator transcript.")
-            report, notes = check_against_ledger(report, case)
-            writer = subagent(agent, name="status-writer", tools=[], timeout_seconds=120,
-                              instructions="Write a 3-line status update for non-engineers. No jargon, no commit hashes.")
-            status = writer.run(report.model_dump_json()).text
+            run = run_with_retry(agent, f"ALERT for {case.incident['service']}: {case.incident['alert']}. Investigate.",
+                                 approval_callback=approval_policy(approve, approvals), timeout_seconds=900)
+            transcript = clean(run.text)
+            print("\n--- investigator ---\n" + transcript, file=sys.stderr)
             stats = dict(getattr(run, "stats", None) or {})
+            truth = ledger_report(case)
+            reporter = subagent(agent, name="report-writer", output_type=IncidentReport, tools=[], timeout_seconds=180,
+                                instructions=REPORT_INSTRUCTIONS)
+            try:
+                drafted = run_with_retry(reporter, f"Investigation summary:\n{transcript}\n\nTool results:\n"
+                                         + json.dumps(case.ledger, ensure_ascii=False)[:12000]).output
+                report, notes = check_against_ledger(drafted, case)
+            except AgentOutputValidationError as exc:
+                print(f"report-writer returned invalid JSON: {clean(exc.raw_text)[:300]}", file=sys.stderr)
+                report, notes = truth.model_copy(), ["report-writer reply was not valid JSON; report built from the tool ledger"]
+            if (report.verdict, report.proven_branch) != (truth.verdict, truth.proven_branch):
+                notes.append(f"report-writer said {report.verdict!r}/{report.proven_branch!r}; ledger says "
+                             f"{truth.verdict!r}/{truth.proven_branch!r} (ledger wins)")
+                report.verdict, report.proven_branch = truth.verdict, truth.proven_branch
+            if not report.evidence:
+                report.evidence = default_evidence(case)
+            if not report.next_step:
+                report.next_step = {"proven_fix": "Review and merge the proven fix branch, then deploy.",
+                                    "proven_revert": "Review and merge the proven revert branch, then deploy.",
+                                    "external_cause": "Do not roll back; check the external dependency and its status page.",
+                                    "not_proven": "Escalate to the service owner with this report."}[report.verdict]
+            writer = subagent(agent, name="status-writer", tools=[], timeout_seconds=120, instructions=STATUS_INSTRUCTIONS)
+            plain = (f"Service {case.incident['service']}: {case.incident['alert']}. Outcome: {report.verdict.replace('_', ' ')}. "
+                     f"Next: {report.next_step}")
+            status = clean(run_with_retry(writer, plain).text)
     except ProviderError as exc:
         print(f"provider failed: {exc.code}: {exc.message}", file=sys.stderr)
         return 3
