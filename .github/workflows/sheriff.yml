@@ -46,14 +46,15 @@ jobs:
           mkdir -p reports
           python demo/build_demo.py work/train
           python -m sheriff investigate work/train/incident/incident.json --approve local-branches --out reports/train.md 2>&1 | tee reports/train.log || true
-          cat reports/train.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat reports/train.md >> "$GITHUB_STEP_SUMMARY" || { echo "### train: no report"; echo; echo '```'; tail -25 reports/train.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Payment provider outage (no bad commit)
         if: env.GEMINI_API_KEY != ''
         run: |
+          sleep 45  # free-tier rate limits
           mkdir -p reports
           python demo/build_demo.py work/outage --outage
           python -m sheriff investigate work/outage/incident/incident.json --approve local-branches --out reports/outage.md 2>&1 | tee reports/outage.log || true
-          cat reports/outage.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat reports/outage.md >> "$GITHUB_STEP_SUMMARY" || { echo "### outage: no report"; echo; echo '```'; tail -25 reports/outage.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: No key
         if: env.GEMINI_API_KEY == ''
         run: echo "Add the GEMINI_API_KEY repository secret to run the live demo." >> "$GITHUB_STEP_SUMMARY"
