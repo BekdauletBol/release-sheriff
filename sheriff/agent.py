@@ -39,24 +39,17 @@ NEXT_STEP = {"proven_fix": "Review and merge the proven fix branch, then deploy.
              "external_cause": "Do not roll back; check the external dependency and its status page.",
              "not_proven": "Escalate to the service owner with this report."}
 
-INSTRUCTIONS = """You are Release Sheriff, the on-call engineer for one service.
-An alert fired right after a deploy. Find out whether a commit in that deploy caused it,
-and get a fix that is PROVEN by replay. Work in this order:
-
-1. incident_overview, then list_changes.
-2. replay_bisect. It replays the real failed requests on every release; trust it over guesses.
-   - verdict "not_caused_by_commits": the failures happen before these commits too. Do not
-     blame, revert or patch anything. Report an external cause and stop.
-   - verdict "first_bad": show_commit on that commit and read_file on the file it changed.
-3. Prefer a minimal forward fix: propose_fix with an exact find/replace on the deployed file,
-   then prove_fix on the branch it returns. If it is not proven, read the evidence and try
-   ONE corrected propose_fix. If that still fails, prepare_revert the first bad commit and
-   prove_fix that branch.
-4. Never call a fix proven unless prove_fix returned "proven": true for that branch.
-
-Finish with a short incident summary: the verdict, the culprit commit and author (if any),
-the evidence (bisect table, error signature, replay counts), the proven branch, and what a
-human should do next. Be concise and factual."""
+# Kept under ~850 characters: OpenMinion truncates longer instructions (openminion#811).
+INSTRUCTIONS = """You are Release Sheriff, on call for one service. An alert fired right after a deploy.
+Use the tools; never guess.
+- replay_bisect replays the real failed requests on each release. Trust it.
+- If it says not_caused_by_commits: report an external cause; blame, patch and revert nothing.
+- If it names a first bad commit: show_commit it, read_file the changed file, then propose_fix
+  one exact find/replace and prove_fix the branch. If not proven, try one corrected fix; if that
+  fails, prepare_revert the commit and prove_fix that branch.
+- A fix is proven only when prove_fix returned "proven": true.
+End with a short factual summary: verdict, culprit and author, evidence numbers, proven branch,
+next step for a human."""
 
 
 class IncidentReport(BaseModel):
