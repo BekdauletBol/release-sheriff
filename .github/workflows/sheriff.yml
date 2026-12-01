@@ -10,7 +10,7 @@ on:
         default: gemini
       model:
         description: "model id (empty = provider default)"
-        default: gemini-flash-latest
+        default: gemini-flash-lite-latest
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       SHERIFF_PROVIDER: ${{ inputs.provider || 'gemini' }}
-      SHERIFF_MODEL: ${{ inputs.model || 'gemini-flash-latest' }}
+      SHERIFF_MODEL: ${{ inputs.model || 'gemini-flash-lite-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
