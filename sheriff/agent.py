@@ -264,7 +264,12 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
                                            "bisect finds a first bad commit, call show_commit on it and read_file on the "
                                            "file it changed. Then summarize the evidence.")
         if case.bisect_result() is None:
+            # Observed with small models: the first turn of a session often answers OpenMinion's task-context
+            # protocol instead of calling tools. The second turn (task now set) calls them.
             print("phase 1 ended without replay_bisect; asking again", file=sys.stderr)
+            transcript = phase(EVIDENCE_TOOLS, f"{alert} Use the tools now: incident_overview, list_changes, "
+                                               "replay_bisect, then show_commit and read_file if a commit is blamed.")
+        if case.bisect_result() is None:
             transcript = phase(["replay_bisect"], f"{alert} Call replay_bisect now and report its verdict.")
         bis = case.bisect_result() or {}
         # Phase 2: fix, only when the bisect blamed a commit, with only the fix tools exposed.
@@ -291,6 +296,8 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
                 notes.append(f"report-writer said {report.verdict!r}/{report.proven_branch!r}; ledger says "
                              f"{truth.verdict!r}/{truth.proven_branch!r} (ledger wins)")
                 report.verdict, report.proven_branch = truth.verdict, truth.proven_branch
+            report.culprit_commit, report.culprit_subject, report.culprit_author = (
+                truth.culprit_commit, truth.culprit_subject, truth.culprit_author)
             if not report.evidence:
                 report.evidence = default_evidence(case)
             if not report.next_step:
