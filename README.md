@@ -65,8 +65,12 @@ All runs are public GitHub Actions jobs using a real model: Gemini `gemini-flash
 | [#4](https://github.com/BekdauletBol/release-sheriff/actions/runs/46749343126) | both incidents once | release train: **proven fix** (31/31 failed requests fixed, 29/29 healthy unchanged); outage: **external cause**, nothing touched |
 | [#5](https://github.com/BekdauletBol/release-sheriff/actions/runs/46750449279) | eval, 3 × 2 incidents | verdict right **6/6** (3 proven fixes, 3 external causes). The strict check passed 5/6: in one run the report-writer reworded the culprit's commit subject. Since then the culprit always comes from the bisect ledger. |
 | [#6](https://github.com/BekdauletBol/release-sheriff/actions/runs/46752519116) | eval after that change | 2/2 completed runs correct (in one, the agent made two fix attempts before the proof passed). The other 4 hit the free-tier daily quota (HTTP 429) and are not counted. |
+| [#7](https://github.com/BekdauletBol/release-sheriff/actions/runs/46849811249) | eval, quota reset | **5/6**, none lost to rate limits. 3/3 proven fixes, 2/3 external causes. One outage run ended `not_proven`: in 8 LLM calls over three asks, including one with `forced_tools=["replay_bisect"]`, the model never called a tool. |
+| [#8](https://github.com/BekdauletBol/release-sheriff/actions/runs/46853258319) | eval after the fallback below | **6/6**, median 27 s. In 1 of 6 runs the model again made no tool call, so Sheriff ran the bisect itself and the report says so. In 2 outage runs the report-writer said `not_proven`, and the ledger corrected it to `external_cause`. |
 
-Median time per incident: 45–55 s, including the sandboxes started for the bisect and the proofs.
+Median time per incident: 27–76 s across evals, including the sandboxes started for the bisect and the proofs.
+
+**No-tool-call fallback.** The bisect is deterministic, so the model is not needed to run it. If the model has not called `replay_bisect` after three asks, Sheriff runs it directly, records it in the ledger as `run_by: sheriff`, and adds a line to the report. The fix phase still belongs to the model, and every fix still has to pass `prove_fix`.
 
 ## What we learned (feedback for OpenMinion)
 
@@ -77,13 +81,21 @@ Every item comes from a real run of this project. Where an issue already existed
 3. **`output_type` is a parser, not a contract.** The schema never reaches the model ([#853](https://github.com/openminion/openminion/issues/853)). Our first report-writer replies were prose. Spelling out the JSON in `instructions` fixed it, and the verdict comes from the ledger anyway.
 4. **The first turn of a fresh session often makes no tool calls.** With flash-lite, phase 1 often ended with 0 tool calls, both with and without `forced_tools`: the model answered OpenMinion's task-context protocol ("no task conditions to update") instead. A second turn on the same session reliably called the tools, so the agent retries the evidence phase once. Related: [#909](https://github.com/openminion/openminion/issues/909).
 5. **A subagent with `tools=[]` sometimes writes tool calls as text**, e.g. `task_update(expected_revision=0, …)` and once `exec.run(command="git checkout production && git merge … && git push")`. Nothing ran, because no tools were exposed. We drop such lines from the status update.
-6. **`forced_tools` restricts the entry decision only.** After a retry with `forced_tools=["replay_bisect"]`, the same turn went on to call `show_commit` and `read_file`.
+6. **`forced_tools` restricts the entry decision only, and does not force a call.** After a retry with `forced_tools=["replay_bisect"]`, the same turn went on to call `show_commit` and `read_file`. In eval #7 a turn with `forced_tools=["replay_bisect"]` made no tool call at all. That is why the bisect has a deterministic fallback.
 7. **Long instructions are truncated** ([#811](https://github.com/openminion/openminion/issues/811)), so ours are kept at about 720 characters.
 8. **What worked well:** the read/write classification and `approval_callback` were exactly right. Read-only tools never prompted, and every write did. `ProviderError` codes made rate limits easy to handle. Turn `stats` showed the cost of each incident.
 
 ## Tests
 
-`pytest -q` runs 7 tests that need no model. They cover the bisect finding the bad commit, an outage not being blamed on a commit, a revert and a forward fix being proven, a wrong fix being rejected, an ambiguous edit being refused, and the ledger correcting an overclaiming report.
+`pytest -q` runs 8 tests that need no model. They cover:
+
+- the bisect finding the bad commit;
+- the fallback bisect being recorded as run by Sheriff;
+- an outage not being blamed on a commit;
+- a revert and a forward fix being proven;
+- a wrong fix being rejected;
+- an ambiguous edit being refused;
+- the ledger correcting an overclaiming report.
 
 ## CI
 
