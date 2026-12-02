@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from openminion import Agent, AgentOutputValidationError, ProviderError, subagent
 
-from .tools import Case, build_tools
+from .tools import Case, build_tools, run_bisect
 
 PROVIDERS = {
     # provider id -> (OpenMinion provider, provider_config_overrides)
@@ -264,6 +264,12 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
                                                "replay_bisect, then show_commit and read_file if a commit is blamed.")
         if case.bisect_result() is None:
             transcript = phase(["replay_bisect"], f"{alert} Call replay_bisect now and report its verdict.")
+        if case.bisect_result() is None:
+            # forced_tools limits which tools the model may pick; it does not make it pick one (eval #7).
+            # The bisect is deterministic, so Sheriff runs it and says so in the report.
+            print("the model never called replay_bisect; running it directly", file=sys.stderr)
+            run_bisect(case, {"run_by": "sheriff"})
+            transcript += "\n\nreplay_bisect (run by Sheriff): " + json.dumps(case.bisect_result())
         bis = case.bisect_result() or {}
         # Phase 2: fix, only when the bisect blamed a commit, with only the fix tools exposed.
         if bis.get("verdict") == "first_bad":
@@ -291,6 +297,8 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
                 report.verdict, report.proven_branch = truth.verdict, truth.proven_branch
             report.culprit_commit, report.culprit_subject, report.culprit_author = (
                 truth.culprit_commit, truth.culprit_subject, truth.culprit_author)
+            if any(e["tool"] == "replay_bisect" and e["args"].get("run_by") == "sheriff" for e in case.ledger):
+                notes.append("the model did not call replay_bisect after three requests; Sheriff ran it directly")
             if not report.evidence:
                 report.evidence = default_evidence(case)
             if not report.next_step:
