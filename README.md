@@ -70,7 +70,7 @@ All runs are public GitHub Actions jobs using a real model: Gemini `gemini-flash
 
 Median time per incident: 27–76 s across evals, including the sandboxes started for the bisect and the proofs.
 
-**No-tool-call fallback.** The bisect is deterministic, so the model is not needed to run it. If the model has not called `replay_bisect` after three asks, Sheriff runs it directly, records it in the ledger as `run_by: sheriff`, and adds a line to the report. The fix phase still belongs to the model, and every fix still has to pass `prove_fix`.
+**No-tool-call fallback.** The bisect is deterministic, so the model is not needed to run it. If the model has not called `replay_bisect` after three asks, Sheriff runs it directly, records it in the ledger as `run_by: sheriff`, and adds a line to the report. The fix phase still belongs to the model, and every fix still has to pass `prove_fix`. If the fix phase ends without a `prove_fix` call (live run #10: the model claimed a fix it never made, and the ledger reported `not_proven`), Sheriff asks once more. Live run [#11](https://github.com/BekdauletBol/release-sheriff/actions/runs/46857198343) after these changes: proven fix (31/31, 29/29) and external cause.
 
 ## What we learned (feedback for OpenMinion)
 
@@ -87,7 +87,7 @@ Every item comes from a real run of this project. Where an issue already existed
 
 ## Tests
 
-`pytest -q` runs 8 tests that need no model. They cover:
+`pytest -q` runs 9 tests that need no model. They cover:
 
 - the bisect finding the bad commit;
 - the fallback bisect being recorded as run by Sheriff;
@@ -95,7 +95,8 @@ Every item comes from a real run of this project. Where an issue already existed
 - a revert and a forward fix being proven;
 - a wrong fix being rejected;
 - an ambiguous edit being refused;
-- the ledger correcting an overclaiming report.
+- the ledger correcting an overclaiming report;
+- tool calls written as text being dropped from the status update.
 
 ## CI
 
