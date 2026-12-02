@@ -57,6 +57,7 @@ def test_status_update_drops_tool_calls_written_as_text():
     text = '"expected_revision": 0,\n"objective": "Merge sheriff/fix-2",\n"objective_kind": "verbatim",'
     assert plain_lines(text, "fallback") == "fallback"
     assert plain_lines("Checkout is failing.\ntask_update(x=1)", "fb") == "Checkout is failing."
+    assert plain_lines('action="start",\nexpected_revision=0,\nNote: fixed.', "fb") == "Note: fixed."
 
 
 def test_outage_is_not_blamed_on_a_commit(tmp_path):
