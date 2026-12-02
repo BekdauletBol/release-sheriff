@@ -81,7 +81,8 @@ def clean(text: str | None) -> str:
 PSEUDO_CALL = re.compile(r"^\s*[\w.]+\(.*\)\s*$")
 
 
-JSON_FIELD = re.compile(r'^\s*"[A-Za-z_]+"\s*:')  # argument lines of a tool call written as JSON (CI run #9)
+# argument lines of a tool call written as text: '"objective": ...' (CI run #9), 'objective="..."' (run #10)
+JSON_FIELD = re.compile(r'^\s*("[A-Za-z_]+"\s*:|[A-Za-z_]+\s*=)')
 
 
 def plain_lines(text: str, fallback: str) -> str:
@@ -281,6 +282,12 @@ def investigate(incident_path: str, config_path: str, approve: str, session_id: 
                 f"{transcript[:3000]}\n\nWrite a minimal forward fix with propose_fix (exact find/replace in the "
                 "deployed file), then prove_fix the branch it returns. If it is not proven, try one corrected fix; if "
                 f"that fails too, prepare_revert {bis['first_bad']} and prove_fix that branch. Then summarize."))
+            if not case.proofs():
+                # Same failure mode as phase 1: a turn that ends without calling a tool (CI run #10).
+                print("fix phase ended without prove_fix; asking again", file=sys.stderr)
+                transcript += "\n\n" + phase(FIX_TOOLS, (
+                    f"{alert} Use the tools now: propose_fix a minimal edit for {bis['first_bad']} or "
+                    f"prepare_revert {bis['first_bad']}, then prove_fix the branch it returns."))
         print("\n--- investigator ---\n" + transcript, file=sys.stderr)
 
         truth = ledger_report(case)
