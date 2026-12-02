@@ -51,6 +51,14 @@ def test_fallback_bisect_is_recorded_as_run_by_sheriff(train):
     assert train.bisect_result()["subject"] == "perf: index product prices by id"
 
 
+def test_status_update_drops_tool_calls_written_as_text():
+    from sheriff.agent import plain_lines
+
+    text = '"expected_revision": 0,\n"objective": "Merge sheriff/fix-2",\n"objective_kind": "verbatim",'
+    assert plain_lines(text, "fallback") == "fallback"
+    assert plain_lines("Checkout is failing.\ntask_update(x=1)", "fb") == "Checkout is failing."
+
+
 def test_outage_is_not_blamed_on_a_commit(tmp_path):
     case = build(tmp_path, "--outage")
     res = call(tools_by_name(case)["replay_bisect"])
