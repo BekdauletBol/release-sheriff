@@ -27,7 +27,8 @@ def run_one(name, rep, work):
     proc = subprocess.run([sys.executable, "-m", "sheriff", "investigate", os.path.join(wd, "incident", "incident.json"),
                            "--approve", "local-branches", "--session", f"eval-{name}-{rep}", "--out", out],
                           cwd=ROOT, capture_output=True, text=True)
-    row = {"scenario": name, "rep": rep, "seconds": round(time.time() - t0, 1), "exit": proc.returncode}
+    row = {"scenario": name, "rep": rep, "seconds": round(time.time() - t0, 1), "exit": proc.returncode,
+           "rate_limited": "RATE_LIMITED" in proc.stderr or " 429" in proc.stderr}
     js = os.path.splitext(out)[0] + ".json"
     if os.path.exists(js):
         data = json.load(open(js))
@@ -57,11 +58,12 @@ def main():
             rows.append(run_one(name, rep, a.work))
     summary = {"model": os.environ.get("SHERIFF_MODEL", ""), "provider": os.environ.get("SHERIFF_PROVIDER", "gemini"),
                "run_at": time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime()), "correct": sum(r["correct"] for r in rows),
+               "rate_limited": sum(r["rate_limited"] and not r["correct"] for r in rows),
                "total": len(rows), "median_seconds": statistics.median(r["seconds"] for r in rows), "runs": rows}
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     json.dump(summary, open(a.out, "w"), indent=1)
     lines = [f"### Eval: {summary['correct']}/{summary['total']} correct ({summary['provider']} {summary['model']}, "
-             f"median {summary['median_seconds']} s)", "", "| scenario | rep | verdict | correct | s | tools |", "|---|---|---|---|---|---|"]
+             f"median {summary['median_seconds']} s; {summary['rate_limited']} failed on provider rate limits)", "", "| scenario | rep | verdict | correct | s | tools |", "|---|---|---|---|---|---|"]
     lines += [f"| {r['scenario']} | {r['rep']} | {r['verdict']} | {'✅' if r['correct'] else '❌'} | {r['seconds']} | "
               f"{' → '.join(r.get('tools', []))} |" for r in rows]
     print("\n".join(lines))
