@@ -81,11 +81,14 @@ def clean(text: str | None) -> str:
 PSEUDO_CALL = re.compile(r"^\s*[\w.]+\(.*\)\s*$")
 
 
+JSON_FIELD = re.compile(r'^\s*"[A-Za-z_]+"\s*:')  # argument lines of a tool call written as JSON (CI run #9)
+
+
 def plain_lines(text: str, fallback: str) -> str:
     """Drop lines that are tool calls written as text (OpenMinion 0.1.24 subagents with tools=[]
     sometimes answer with `task_update(...)` or `exec.run(...)` lines). Nothing here can execute them."""
     kept = [ln for ln in clean(text).splitlines() if ln.strip() and not PSEUDO_CALL.match(ln)
-            and not ln.strip().startswith(("task_update", "{", "}"))]
+            and not JSON_FIELD.match(ln) and not ln.strip().startswith(("task_update", "{", "}", "```"))]
     return "\n".join(kept[:3]) if kept else fallback
 
 
