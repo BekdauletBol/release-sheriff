@@ -86,6 +86,14 @@ def _error_signatures(log_path: str, top: int = 3) -> list[dict]:
     return [{"signature": k, "count": c, "innermost_frame": frames[k]} for k, c in sigs.most_common(top)]
 
 
+def run_bisect(case: Case, args: dict | None = None) -> str:
+    """The replay bisect itself; the tool and the no-tool-call fallback both record it in the ledger."""
+    inc = case.incident
+    result = replay.bisect(case.repo, inc["previous"], inc["deployed"], case.failed(), inc["start"], inc["health"])
+    result.pop("first_bad_full", None)
+    return case.record("replay_bisect", args or {}, result)
+
+
 def build_tools(case: Case) -> list:
     inc = case.incident
 
@@ -146,9 +154,7 @@ def build_tools(case: Case) -> list:
         commits shipped since, each started in its own sandbox, and return the first commit
         where they start failing. If they already fail on the previous release, the cause is
         not in these commits."""
-        result = replay.bisect(case.repo, inc["previous"], inc["deployed"], case.failed(), inc["start"], inc["health"])
-        result.pop("first_bad_full", None)
-        return case.record("replay_bisect", {}, result)
+        return run_bisect(case)
 
     def _branch_from_deployed(branch: str, change) -> str:
         path = tempfile.mkdtemp(prefix="sheriff-branch-")
